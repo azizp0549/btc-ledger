@@ -1,0 +1,150 @@
+# Submit BTC Ledger v1 to make.fun via GitHub Actions.
+#
+# Competition: u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4 ($50, free entry).
+# Deadline: 11 Dec 2026 12:00 UTC / 11 Dec 19:00 WIB. Entry type: public GitHub repo
+# (https://github.com/azizp0549/btc-ledger) + commit on its `submission` branch.
+# This workflow lives IN that repo, so its GITHUB_TOKEN can push the branch.
+#
+# NORMAL transcript flow (submission_rule is EMPTY, not strict): submit.sh submits
+# with --bundle transcripts.tar.gz (the bundle already carries the usage rows).
+#
+# Two runs (the login approval is a human step in the middle):
+#   1. phase=submit -> runs submit.sh, prints the make.fun connect code/link.
+#      Relay the code to the owner; he approves it at the link signed in as
+#      @aznovzkapes (code valid 15 min). submit.sh waits 840 s for the approval.
+#      If the run prints SUBMITTED, done.
+#   2. phase=finish -> only if run 1 ended WAITING_FOR_APPROVAL. Needs the
+#      submit run's id (submit_run_id input): restores the saved state with
+#      `gh run download`, completes the login, submits.
+#
+# The runner is ephemeral: wallet.json + state are saved as a workflow
+# artifact in BOTH runs. NEVER commit wallet.json, NEVER print it in logs.
+# It holds the entry's payout wallet: download the final artifact and store
+# wallet.json mode 600 on the VM (see the run's submit notes).
+#
+# NOTE: the sha256 below is the FINAL pack hash.
+name: Submit to make.fun — BTC Ledger
+
+"on":
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'submit = run submit.sh and print the connect code; finish = complete login and submit'
+        required: true
+        default: submit
+        type: choice
+        options:
+          - submit
+          - finish
+      submit_run_id:
+        description: 'finish only: the numeric id of the phase=submit run (from its URL)'
+        required: false
+        default: ''
+        type: string
+      repo_url:
+        description: 'Public GitHub repo for the entry'
+        required: false
+        default: 'https://github.com/azizp0549/btc-ledger'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: makefun-btc-ledger-submit
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    if: ${{ inputs.phase == 'submit' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Tool versions
+        run: |
+          node --version
+          git --version
+          gh --version
+
+      - name: Download submit pack
+        run: |
+          curl -fsSL -o pack.zip https://github.com/azizp0549/btc-ledger/releases/download/pack-v1/btc-ledger-submit-pack.zip
+          echo "b1d118f4aba713e5db9c67d60b5ebf7235ce8236ff4d92a1a72f445e53aa10f1  pack.zip" | sha256sum -c -
+          unzip -q pack.zip
+          ls btc-ledger-submit-pack/
+
+      - name: Authenticate git with the workflow token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git
+
+      - name: Run submit.sh (prints the make.fun connect code)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_URL: ${{ inputs.repo_url }}
+        run: |
+          cd btc-ledger-submit-pack
+          bash submit.sh "$REPO_URL"
+
+      - name: Collect login credentials if present (never printed)
+        if: always()
+        run: |
+          cd btc-ledger-submit-pack
+          if [ -f ~/.makefun/credentials ]; then cp ~/.makefun/credentials ./makefun-credentials; chmod 600 ./makefun-credentials; fi
+          ls -la
+
+      - name: Save wallet + state as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-ledger-submit-state
+          path: btc-ledger-submit-pack/
+          include-hidden-files: true
+          retention-days: 7
+
+  finish:
+    if: ${{ inputs.phase == 'finish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore submit state from the submit run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${{ inputs.submit_run_id }}" ]; then echo "submit_run_id is required for phase=finish" ; exit 1; fi
+          gh run download "${{ inputs.submit_run_id }}" --repo azizp0549/btc-ledger --name btc-ledger-submit-state --dir btc-ledger-submit-pack
+          ls btc-ledger-submit-pack/
+
+      - name: Fix wallet file permissions
+        run: chmod 600 btc-ledger-submit-pack/wallet.json
+
+      - name: Run finish.sh (completes login and submits)
+        run: |
+          cd btc-ledger-submit-pack
+          bash finish.sh
+
+      - name: Collect login credentials if present (never printed)
+        if: always()
+        run: |
+          cd btc-ledger-submit-pack
+          if [ -f ~/.makefun/credentials ]; then cp ~/.makefun/credentials ./makefun-credentials; chmod 600 ./makefun-credentials; fi
+          ls -la
+
+      - name: Save final wallet + credentials as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-ledger-final-state
+          path: btc-ledger-submit-pack/
+          include-hidden-files: true
+          retention-days: 30
